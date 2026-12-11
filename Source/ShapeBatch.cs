@@ -3888,7 +3888,7 @@ namespace Apos.Shapes {
             var center = position + origin - Rotate(origin, Vector2.Zero, sin, cos);
 
             if (doFill) {
-                BakedGlyph? g = path.Bake();
+                FilledGlyph(path, out BakedGlyph? g, out float em);
                 if (g != null) {
                     // The bake is measured once in the path's own units, so the em scale the quad
                     // carries is that unit scaled by how big the path is drawn. A local gradient
@@ -3897,7 +3897,7 @@ namespace Apos.Shapes {
                     if (fill.IsLocal) {
                         GradientToWorld(ref fill, center, Vector2.Zero, sin, cos);
                     }
-                    var shapeScale = new Vector2(size * path.Em, size * path.Em);
+                    var shapeScale = new Vector2(size * em, size * em);
                     DrawGlyphQuad(g, center, shapeScale, fill, sin, cos, aaSize,
                                   path.FillRule == FillRule.EvenOdd ? VertexShape.Shape.EvenOdd : VertexShape.Shape.Glyph);
                 }
@@ -3936,6 +3936,51 @@ namespace Apos.Shapes {
                 }
                 FillPath(pts, radius, stroke, join, cap, null, miterLimit, aaSize, path.Closed[i], strokeDash);
             }
+        }
+
+        // The baked glyph filling this path carries, and the em it was measured in. An
+        // outline the cache already holds by exact geometry resolves to that bake without
+        // paying for a new one; any other outline bakes through the path as before and
+        // takes the ring's next slot, evicting the oldest entry however long ago it was
+        // earned. Nothing is keyed by hash, so a collision can only ever cost a miss.
+        private void FilledGlyph(ShapePath path, out BakedGlyph? glyph, out float em) {
+            SvgOutline outline = path.Outline;
+            for (int i = 0; i < FilledGlyphCacheSize; i++) {
+                SvgOutline? cached = _filledGlyphOutlines[i];
+                if (cached != null && SameOutline(cached, outline)) {
+                    glyph = _filledGlyphs[i];
+                    em = _filledGlyphEms[i];
+                    return;
+                }
+            }
+
+            glyph = path.Bake();
+            em = path.Em;
+            if (glyph == null) return;
+
+            int slot = _filledGlyphCacheNext;
+            _filledGlyphOutlines[slot] = outline;
+            _filledGlyphs[slot] = glyph;
+            _filledGlyphEms[slot] = em;
+            _filledGlyphCacheNext = (slot + 1) % FilledGlyphCacheSize;
+        }
+
+        // Whether two outlines would bake to the same texels. The bake reads only subpath
+        // starts and counts and quad control points - it closes every subpath itself, so
+        // the closed flags cannot differ in the result - and each of those is compared, so
+        // equality here is the whole story rather than a proxy for it.
+        private static bool SameOutline(SvgOutline a, SvgOutline b) {
+            if (ReferenceEquals(a, b)) return true;
+            if (a.Starts.Count != b.Starts.Count || a.Quads.Count != b.Quads.Count) return false;
+            for (int i = 0; i < a.Starts.Count; i++) {
+                if (a.Starts[i] != b.Starts[i] || a.Counts[i] != b.Counts[i]) return false;
+            }
+            for (int i = 0; i < a.Quads.Count; i++) {
+                SvgQuad x = a.Quads[i];
+                SvgQuad y = b.Quads[i];
+                if (x.P1 != y.P1 || x.P2 != y.P2 || x.P3 != y.P3) return false;
+            }
+            return true;
         }
 
         /// <summary>Releases the buffers and textures this batch owns.</summary>
@@ -4922,6 +4967,23 @@ namespace Apos.Shapes {
         // last EndShapePath finished, which the path-less draw overloads use.
         private ShapePathBuilder? _shapePath;
         private ShapePath? _currentShape;
+
+        // A bounded exact-geometry cache for filled paths, so an immediate path rebuilt with
+        // the same outline every frame (a HUD polygon, an oval, a filled region) reuses the
+        // baked glyph it already seated instead of minting a new identity for the glyph
+        // table to copy and upload each frame. The ring holds at most
+        // FilledGlyphCacheSize outlines, so coordinates that change every frame (a rotating
+        // arrow) churn only their own slot and never grow retained screen-space geometry
+        // without bound. A hit requires every subpath start/count and every quad control
+        // point to compare equal, so a cache hit is the bake the path would have made
+        // itself, texel for texel; anything else is a miss and bakes as it always did. The
+        // glyph carries no fill rule, transform or clip - those ride the quad at draw time -
+        // so sharing one across draws that differ in any of them cannot change a pixel.
+        private const int FilledGlyphCacheSize = 64;
+        private readonly SvgOutline?[] _filledGlyphOutlines = new SvgOutline?[FilledGlyphCacheSize];
+        private readonly BakedGlyph?[] _filledGlyphs = new BakedGlyph?[FilledGlyphCacheSize];
+        private readonly float[] _filledGlyphEms = new float[FilledGlyphCacheSize];
+        private int _filledGlyphCacheNext;
 
         // Streaming path state for BeginPath/PathTo/EndPath. The point buffer is reused across paths.
         private PathPoint[] _pathPoints = new PathPoint[64];

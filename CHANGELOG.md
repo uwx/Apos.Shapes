@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - Text is drawn from a baked distance field rather than solved from the font's curves at draw time. A field is one signed distance per pixel rather than a coverage, which is what outline, glow and shadow are arithmetic on. The trade is that a glyph is no longer exact at any size: it is baked at 48 texels per em, so the sizes the guides document sample the field rather than magnify it, and text zoomed far past that softens. SVG and `ShapePath` still solve their curves exactly and are unchanged.
+- Filled `ShapePath`s rebuilt with the same outline every frame now reuse the glyph they already baked, through a bounded 64-entry exact-geometry cache on the batch. A path whose geometry changes still bakes as before, and a hit is the identical bake, so filled paths draw exactly as they did while repeated immediate fills stop churning the glyph atlas.
 
 ## [0.8.5] - 2026-09-07
 

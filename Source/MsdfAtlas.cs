@@ -47,8 +47,9 @@ namespace Apos.Shapes {
         }
 
         // The shelf never grows, so the texture is only ever built once and the incremental rows
-        // are all that ever move. The bytes are built here rather than pointed at, because a
-        // command buffer does not keep the span it is handed.
+        // are all that ever move. A live command buffer consumes the span it is handed, so it
+        // borrows a slice of the shelf directly. Rows deferred to pending are replayed later,
+        // after the shelf may have been written again, so those keep an owned copy.
         private static ITexture? Sync(IGraphicsDevice device, ICommandBuffer? cb, ITexture? texture, MsdfShelf shelf, List<MsdfUpload> pending) {
             if (shelf.DirtyTo <= shelf.DirtyFrom) {
                 shelf.Uploaded();
@@ -58,13 +59,14 @@ namespace Apos.Shapes {
 
             int y = shelf.DirtyFrom;
             int rows = shelf.DirtyTo - y;
-            byte[] bytes = new byte[rows * shelf.Width * 4];
-            Buffer.BlockCopy(shelf.Data, y * shelf.Width * 4, bytes, 0, bytes.Length);
             if (cb != null) {
-                cb.UpdateTexture(texture, 0, y, shelf.Width, rows, bytes);
+                cb.UpdateTexture(texture, 0, y, shelf.Width, rows,
+                                 shelf.Data.AsSpan(y * shelf.Width * 4, rows * shelf.Width * 4));
             } else {
                 // Rasterized outside a frame. The rows have to be kept as a copy, because the
                 // shelf goes on marking itself uploaded and will not offer them again.
+                byte[] bytes = new byte[rows * shelf.Width * 4];
+                Buffer.BlockCopy(shelf.Data, y * shelf.Width * 4, bytes, 0, bytes.Length);
                 pending.Add(new MsdfUpload(texture, y, rows, bytes));
             }
             shelf.Uploaded();

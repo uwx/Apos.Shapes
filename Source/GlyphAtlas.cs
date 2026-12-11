@@ -7,6 +7,7 @@ using Microsoft.Xna.Framework.Graphics;
 #endif
 #if NFMW
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using NFMWorld.Graphics;
 
 /// <summary>
@@ -72,12 +73,13 @@ namespace Apos.Shapes {
         // texel index valid. Otherwise only the rows written since the last upload go up.
         //
         // An arena holds its texels as floats, and the texture wants them as bytes, so the two
-        // differ in width. Growths convert and send the whole thing; the incremental rows
-        // convert just their own span out of the middle of the arena.
+        // differ in width; the float slice is reinterpreted as bytes in place rather than
+        // converted. Only the rows written since the last upload are taken.
         //
-        // The bytes are built here rather than pointed at, because a command buffer does not
-        // keep the span it is handed. A settled working set uploads nothing, so the allocation
-        // only happens on the flushes that actually move rows.
+        // A live command buffer consumes the span it is handed, so it borrows a slice of the
+        // arena directly. Rows deferred to pending are replayed later, after the arena may
+        // have moved on, so those keep an owned copy. A settled working set uploads nothing,
+        // so neither path runs at all.
         private static ITexture? Sync(IGraphicsDevice device, ICommandBuffer? cb, ITexture? texture, TexelArena arena, List<GlyphUpload> pending) {
             if (arena.Rows == 0) return texture;
             if (texture == null || arena.Grew) {
@@ -89,14 +91,16 @@ namespace Apos.Shapes {
                 // to the rows it touched.
                 int y = arena.DirtyFrom / arena.Width;
                 int rows = (arena.DirtyTo + arena.Width - 1) / arena.Width - y;
+                int offset = y * arena.Width * 4;
                 int floats = rows * arena.Width * 4;
-                byte[] bytes = new byte[floats * sizeof(float)];
-                Buffer.BlockCopy(arena.Data, y * arena.Width * 4 * sizeof(float), bytes, 0, floats * sizeof(float));
                 if (cb != null) {
-                    cb.UpdateTexture(texture, 0, y, arena.Width, rows, bytes);
+                    cb.UpdateTexture(texture, 0, y, arena.Width, rows,
+                                     MemoryMarshal.Cast<float, byte>(arena.Data.AsSpan(offset, floats)));
                 } else {
                     // Rasterized outside a frame. The rows have to be kept as a copy, because
                     // the arena goes on marking itself uploaded and will not offer them again.
+                    byte[] bytes = new byte[floats * sizeof(float)];
+                    Buffer.BlockCopy(arena.Data, offset * sizeof(float), bytes, 0, floats * sizeof(float));
                     pending.Add(new GlyphUpload(texture, y, rows, bytes));
                 }
             }
